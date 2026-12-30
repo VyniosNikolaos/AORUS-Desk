@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[Unit]
+Description=Limit the two highest-rated AORUS 16X ASG P-core pairs to base frequency
+After=cpupower-gui.service cpupower.service power-profiles-daemon.service
+After=systemd-suspend.service systemd-hibernate.service systemd-suspend-then-hibernate.service
+Before=display-manager.service
+ConditionPathExists=/sys/devices/system/cpu/cpufreq/policy31/scaling_max_freq
+
+[Service]
+Type=oneshot
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+CapabilityBoundingSet=
+ExecCondition=/usr/bin/grep -Fxq "AORUS 16X ASG" /sys/class/dmi/id/product_name
+ExecCondition=/usr/bin/grep -Fxq GIGABYTE /sys/class/dmi/id/board_vendor
+ExecCondition=/usr/bin/grep -Fxq FF2 /sys/class/dmi/id/bios_version
+ExecCondition=/usr/bin/grep -Fxq 01/29/2026 /sys/class/dmi/id/bios_date
+ExecCondition=/usr/bin/grep -Fxq 3.8 /sys/class/dmi/id/ec_firmware_release
+# Validate all pairs before writing. Retain stricter external ceilings.
+ExecStart=:/usr/bin/sh -ec 'cd /sys/devices/system/cpu/cpufreq; \
+    read online < ../online; test "$online" = 0-31; \
+    targets=""; i=0; \
+    while test "$i" -lt 16; do \
+        j=$((i+1)); read bin < policy$i/cpuinfo_max_freq; \
+        case "$bin" in 5800000) targets="$targets $i $j";; 5600000) :;; *) exit 1;; esac; \
+        for n in "$i" "$j"; do \
+            read cpu < policy$n/affected_cpus; test "$cpu" = "$n"; \
+            read siblings < ../cpu$n/topology/thread_siblings_list; test "$siblings" = "$i-$j"; \
+            read rating < policy$n/cpuinfo_max_freq; test "$rating" = "$bin"; \
+            read base < policy$n/base_frequency; test "$base" = 2200000; \
+            read driver < policy$n/scaling_driver; test "$driver" = intel_pstate; \
+            read cap < policy$n/scaling_max_freq; test "$cap" -ge 800000; \
+        done; i=$((i+2)); \
+    done; \
+    set -- $targets; test "$#" = 4; \
+    for i in "$@"; do \
+        read cap < policy$i/scaling_max_freq; \
+        if test "$cap" -gt 2200000; then echo 2200000 > policy$i/scaling_max_freq; fi; \
+    done; \
+    for attempt in 1 2 3 4 5; do \
+        ok=yes; \
+        for i in "$@"; do read cap < policy$i/scaling_max_freq; test "$cap" -le 2200000 || ok=no; done; \
+        if test "$ok" = yes; then exit 0; fi; \
+        /usr/bin/sleep 0.05; \
+    done; exit 1'
+
+[Install]
+WantedBy=multi-user.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

@@ -1,0 +1,20 @@
+[Unit]
+Description=AORUS Desk • verify and load FF2 read-only monitoring
+After=local-fs.target systemd-modules-load.service
+ConditionPathExists=/etc/aorus-desk/sensor-cert.der
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/lib/aorus-desk/verify-sensors.py --load
+RemainAfterExit=yes
+TimeoutStartSec=45
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+CapabilityBoundingSet=CAP_SYS_MODULE
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

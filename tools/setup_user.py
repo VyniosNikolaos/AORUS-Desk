@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Check dependencies or install the desktop application for one Linux user."""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP = "local.aorus-desk.desktop"
+PROGRAMS = ("aorus-desk", "aorus-power", "aorus-energy", "aorus-led-control")
+FILES = (*PROGRAMS, "telemetry.py", "endurance.py", "aorus-desk.svg", "chevron.svg",
+         "Examples/demo.json", "Examples/Short/Short example.jsonl",
+         "Examples/Long/Extended example.jsonl")
+MARKER = ".desk-user-install"
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def report(sysroot=Path("/sys")):
+    dmi = sysroot / "class/dmi/id"
+    product = read(dmi / "product_name")
+    family = (read(dmi / "board_vendor") == "GIGABYTE" and
+              product in ("AORUS 16X ASG", "AORUS 16X AKG", "AORUS 16X 9SG", "AORUS 16X 9KG"))
+    verified = family and product == "AORUS 16X ASG" and all(
+        read(dmi / field) == value for field, value in
+        (("bios_version", "FF2"), ("bios_date", "01/29/2026"), ("ec_firmware_release", "3.8")))
+    print("Device   ", product if family else "Other or unidentified Linux laptop")
+    print("Desktop   Monitoring and offline tools available with supported Linux sensors.")
+    print("Controls ", "Candidate ASG / FF2. Each helper checks its own prerequisites."
+          if verified else "Preview only. Firmware-specific controls unavailable.")
+    loaded = verified and read(sysroot / "module/aorus_desk_sensors/version") == "2.1.1"
+    print("Fan RPM  ", "Desk driver detected." if loaded else "Optional matching sensor driver unavailable.")
+    return verified
+
+
+def check():
+    required = ("g++", "pkg-config", "desktop-file-validate", "bash")
+    missing = [exe for exe in required if not shutil.which(exe)]
+    if "pkg-config" not in missing and subprocess.run(
+            ["pkg-config", "--exists", "Qt6Widgets", "Qt6Network"]).returncode:
+        missing.append("Qt 6 Widgets and Network development files")
+    if not shutil.which("findmnt"):
+        print("Storage   Install util-linux for drive detection.")
+    print("Build    ", "Missing " + ", ".join(missing) if missing else "Toolchain and Qt detected.")
+    if not importlib.util.find_spec("dbus") or not shutil.which("udisksctl"):
+        print("SSD       Install Python D-Bus and UDisks2 for NVMe health.")
+    if not shutil.which("pkexec"):
+        print("Polkit    Optional controls need pkexec and a desktop authorization agent.")
+    report()
+    return not missing
+
+
+def destinations(data):
+    runtime = data / "aorus-desk"
+    entry = data / "applications" / DESKTOP
+    if not re.fullmatch(r"/[\w./+ -]+", str(runtime)):
+        raise ValueError("Choose an absolute data directory without desktop field codes or shell characters.")
+    if entry.is_symlink() or runtime.is_symlink():
+        raise ValueError("Refusing to replace a linked installation.")
+    if runtime.exists() and read(runtime / MARKER) != "1":
+        raise ValueError("Another installation owns the runtime folder. No files replaced.")
+    if entry.exists() and (not (runtime / MARKER).is_file() or
+                           f'Exec="{runtime / "aorus-desk"}"' not in read(entry).splitlines()):
+        raise ValueError("An existing launcher points elsewhere. Use ./setup.sh --run to try the checkout.")
+    return runtime, entry
+
+
+def deploy(source, data):
+    runtime, entry = destinations(data)
+    text = (source / DESKTOP).read_text()
+    text = text.replace("Exec=aorus-desk", f'Exec="{runtime / "aorus-desk"}"')
+    text = text.replace("Icon=aorus-desk", f'Icon={runtime / "aorus-desk.svg"}')
+    data.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=data) as tmp:
+        stage = Path(tmp)
+        (stage / DESKTOP).write_text(text)
+        subprocess.run(["desktop-file-validate", stage / DESKTOP], check=True)
+        for name in FILES:
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, target)
+            if name in PROGRAMS and not os.access(target, os.X_OK):
+                raise ValueError(f"{name} is not executable. Check your mount options.")
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        for path in (runtime / "Examples",runtime / "Examples/Short",runtime / "Examples/Long"):
+            if path.is_symlink():
+                raise ValueError("Expected an ordinary example directory.")
+            path.mkdir(exist_ok=True)
+        (stage / MARKER).write_text("1\n")
+        for name in (*FILES, MARKER):
+            os.replace(stage / name, runtime / name)
+        os.replace(stage / DESKTOP, entry)
+    print("Installed. Open AORUS Desk from the application menu.")
+    print("Runtime  ", runtime)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true", help="inspect dependencies and compatibility only")
+    modes.add_argument("--install", action="store_true", help="build and install for this user")
+    modes.add_argument("--run", action="store_true", help="build and launch from this checkout")
+    args = parser.parse_args()
+    if not check():
+        return 1
+    if not (args.install or args.run):
+        return 0
+    if os.getuid() == 0:
+        raise ValueError("Run desktop setup from a normal user account.")
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    if args.install:
+        destinations(data)
+    subprocess.run(["bash", "build.sh"], cwd=ROOT, check=True)
+    if args.install:
+        deploy(ROOT, data)
+    else:
+        os.execv(ROOT / "aorus-desk", ["aorus-desk","--overview"])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Setup stopped. {error}")

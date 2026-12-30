@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[Desktop Entry]
+Type=Application
+Name=AORUS Desk
+GenericName=Power profiles, cooling, SSD health and lighting
+Comment=Manage CPU profiles, compare workloads, monitor fans and edit offline curves
+Exec=aorus-desk
+Icon=aorus-desk
+Terminal=false
+StartupWMClass=aorus-desk
+Categories=System;Monitor;
+Keywords=Gigabyte;Control Center;Control Centre;AORUS;SSD;NVMe;Wear;Life;SMART;Health;Keyboard;RGB;LED;Lighting;Lightbar;Cooling;Thermals;Temperatures;Fans;Power;Boost;Throttling;
+Actions=Power;Cooling;Curve;Profiles;Review;Tray;Lighting;Health;
+
+[Desktop Action Power]
+Name=CPU power profiles
+Exec=aorus-desk --power
+
+[Desktop Action Cooling]
+Name=Cooling and power
+Exec=aorus-desk --cooling
+
+[Desktop Action Curve]
+Name=Offline fan curve
+Exec=aorus-desk --curve
+
+[Desktop Action Profiles]
+Name=Offline fan profiles
+Exec=aorus-desk --profiles
+
+[Desktop Action Review]
+Name=Review fan curve
+Exec=aorus-desk --review
+
+[Desktop Action Tray]
+Name=Monitor in system tray
+Exec=aorus-desk --tray
+
+[Desktop Action Lighting]
+Name=Keyboard and exterior lighting
+Exec=aorus-desk --lighting
+
+[Desktop Action Health]
+Name=SSD health
+Exec=aorus-desk --health

@@ -1,0 +1,71 @@
+# Local builds and packages
+/aorus-desk
+/aorus-energy
+/aorus-led-control
+/aorus-power
+/aorus-power-defaults
+/ram-reader
+/desk-test
+/power-session-test
+/build/
+/driver/src/
+/driver/pkg/
+/driver/*.pkg.tar.*
+/driver/*.tar.*
+/driver/Module.symvers
+/driver/modules.order
+/driver/.tmp_versions/
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+__pycache__/
+*.pyc
+.venv/
+.cache/
+*.user
+*~
+.directory
+
+# Runtime state, machine-specific evidence and local packaging
+/Curve drafts/
+/Firmware snapshots/
+/Fan profiles/
+/Power profiles/
+/Local history/
+/local/
+/isolated-test
+*.json
+*.jsonl
+*.csv
+*.log
+*.png
+*.sha256
+*.backup
+*.bak
+*.tar.gz
+*.der
+*.pem
+*.key
+.env
+.env.*
+/Examples/
+/Validation */
+/Driver validation/
+/Curve research/
+/Cooling study/
+*.p12
+*.pfx
+*.crt
+*.cer
+*.zip
+*.tar
+*.zst
+*.core
+*.ini
+*.local
+*.txt
+!/requirements.txt
+/.idea/
+/.vscode/

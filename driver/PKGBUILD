@@ -1,0 +1,19 @@
+pkgname=aorus-desk-sensors-dkms
+pkgver=2.1.1
+pkgrel=2
+pkgdesc='Read-only AORUS 16X ASG FF2 tachometers and firmware snapshots for AORUS Desk'
+arch=('x86_64')
+url='https://github.com/tangalbert919/gigabyte-laptop-wmi'
+license=('GPL-2.0-or-later')
+depends=('dkms' 'python' 'openssl' 'kmod' 'zstd' 'systemd')
+conflicts=('aorus-laptop-dkms' 'gigabyte-laptop-wmi-dkms' 'gigabyte-laptop-wmi-dkms-git')
+source=('aorus_desk_sensors.c' 'Makefile' 'dkms.conf' 'verify-sensors.py' 'aorus-desk-sensors.service' 'COPYING')
+sha256sums=('43f6afc84d5d92ce3f2db247580895e7682bc9f7402bbf0ff77431575effc2a9' '3c7911c743ef7a84cdb500c7ad682be49508dbfd7c56c3aab2307b7b260bf1a8' '8a0d5f3591d5a1fbc2f7c264b4beb320260e9d54642036854ceecab85524379b' '3178ff4a768269d32df37c34122d3231938b3b58b8d98bf93bca2df32849075b' '8da7fbf49d56a1cea823f94e0a19b2fde31083be20f89ecda4f95724b57b3011' 'edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6')
+
+package() {
+    local target="$pkgdir/usr/src/aorus-desk-sensors-$pkgver"
+    install -Dm644 -t "$target" aorus_desk_sensors.c Makefile dkms.conf
+    install -Dm644 verify-sensors.py "$pkgdir/usr/lib/aorus-desk/verify-sensors.py"
+    install -Dm644 aorus-desk-sensors.service "$pkgdir/usr/lib/systemd/system/aorus-desk-sensors.service"
+    install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}

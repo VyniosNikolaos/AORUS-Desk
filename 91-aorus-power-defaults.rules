@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# A real adapter transition produces "change" on ADP1 even though the device stays present.
+ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="ADP1", ENV{POWER_SUPPLY_TYPE}=="Mains", RUN+="/usr/bin/systemctl --no-block start aorus-power-defaults.service"

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[Unit]
+Description=AORUS Desk CPU defaults for AC and battery
+After=cpupower-gui.service cpupower.service aorus-base-cap.service power-profiles-daemon.service
+After=systemd-suspend.service systemd-hibernate.service systemd-hybrid-sleep.service systemd-suspend-then-hibernate.service
+ConditionPathExists=/sys/class/power_supply/ADP1/online
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/aorus-power-defaults
+TimeoutStartSec=30
+RuntimeDirectory=aorus-power-defaults
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0755
+UMask=0022
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/sys
+ReadWritePaths=/sys/devices/system/cpu/cpufreq
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=graphical.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
