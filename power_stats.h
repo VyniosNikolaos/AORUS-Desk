@@ -59,6 +59,14 @@ struct Summary {
     double fans[2]{},fanS[2]{},power=0,powerS=0;
     double ram=0,ramS=0,ramPeak=-1,ramPower=0,ramPowerS=0;
     double dimm=0,dimmS=0,dimmPeak=-1;
+    struct Energy{
+        double joules=0,covered=0;
+        void add(QJsonValue v,double dt){
+            if(v.isDouble()&&v.toDouble()>=0){joules+=dt*v.toDouble();covered+=dt;}
+        }
+        QJsonValue wh()const{return covered>0?QJsonValue(joules/3600):QJsonValue();}
+    };
+    Energy discharge,graphics,platform,cores,igpu;
     int intervals=0;
     void append(const Reading& r,double dt){
         if(dt<0.05||dt>5.5||r["gap"].toBool())return;
@@ -81,6 +89,10 @@ struct Summary {
         }
         const auto draw=r["ram_w"];
         if(draw.isDouble() && draw.toDouble()>=0){ramPower+=draw.toDouble()*dt;ramPowerS+=dt;}
+        if(r["ac_online"].toInt(-1)==0&&r["battery"]["status"]=="Discharging")
+            discharge.add(r["battery"]["flow_w"],dt);
+        cores.add(r["cores_w"],dt);igpu.add(r["igpu_w"],dt);
+        graphics.add(r["sampled_rtx_w"],dt);platform.add(r["platform_w"],dt);
         const auto hottest=r["thermal"]["spd5118_max_c"];
         if(hottest.isDouble() && hottest.toDouble()>0){
             dimm+=hottest.toDouble()*dt;dimmS+=dt;dimmPeak=std::max(dimmPeak,hottest.toDouble());
@@ -90,6 +102,12 @@ struct Summary {
         auto mean=[](double sum,double n){return n>0?QJsonValue(sum/n):QJsonValue(QJsonValue::Null);};
         return {{"seconds",seconds},{"intervals",intervals},{"peak",peak>0?QJsonValue(peak):QJsonValue()},
                 {"mean",mean(weighted,temps)},{"fan1",mean(fans[0],fanS[0])},{"fan2",mean(fans[1],fanS[1])},
+                {"battery_wh",discharge.wh()},{"battery_s",discharge.covered},
+                {"gpu_wh",graphics.wh()},{"gpu_s",graphics.covered},
+                {"cores_wh",cores.wh()},{"cores_s",cores.covered},{"igpu_wh",igpu.wh()},{"igpu_s",igpu.covered},
+                {"platform_wh",platform.wh()},{"platform_s",platform.covered},
+                {"ram_wh",ramPowerS>0?QJsonValue(ramPower/3600):QJsonValue()},
+                {"cpu_wh",powerS>0?QJsonValue(power/3600):QJsonValue(QJsonValue::Null)},
                 {"ms_min",mean(60*throttle,thermalS)},{"watts",mean(power,powerS)},
                 {"ram_mean_gib",mean(ram,ramS)},{"ram_peak_gib",ramS>0?QJsonValue(ramPeak):QJsonValue(QJsonValue::Null)},
                 {"ram_s",ramS},{"ram_w",mean(ramPower,ramPowerS)},{"ram_w_s",ramPowerS},

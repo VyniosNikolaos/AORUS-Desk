@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check dependencies or install the desktop application for one Linux user."""
 import argparse
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = "local.aorus-desk.desktop"
 PROGRAMS = ("aorus-desk", "aorus-power", "aorus-energy", "aorus-led-control")
-FILES = (*PROGRAMS, "telemetry.py", "endurance.py", "aorus-desk.svg", "chevron.svg",
+FILES = (*PROGRAMS, "telemetry.py", "resources.py", "components.py", "reader_quality.py", "endurance.py", "aorus-desk.svg", "chevron.svg",
          "Examples/demo.json", "Examples/Short/Short example.jsonl",
          "Examples/Long/Extended example.jsonl")
 MARKER = ".desk-user-install"
@@ -60,49 +61,107 @@ def check():
     return not missing
 
 
+def current_release(runtime,entry):
+    """Recognize the original flat layout and launchers produced by this installer."""
+    first=next((s for s in read(entry).splitlines() if s.startswith("Exec=")),"")
+    if first==f'Exec="{runtime / "aorus-desk"}"':return runtime
+    prefix=f'Exec="{runtime / "releases"}/'
+    if first.startswith(prefix):
+        match=re.fullmatch(r'([a-f0-9]{64})/aorus-desk"',first[len(prefix):])
+        if match:
+            release=runtime/"releases"/match[1]
+            if not release.is_symlink() and read(release/".desk-release")==match[1]:
+                return release
+    raise ValueError("An existing launcher points elsewhere. Use ./setup.sh --run to try the checkout.")
+
+
 def destinations(data):
-    runtime = data / "aorus-desk"
-    entry = data / "applications" / DESKTOP
-    if not re.fullmatch(r"/[\w./+ -]+", str(runtime)):
+    runtime=data/"aorus-desk"
+    entry=data/"applications"/DESKTOP
+    if not re.fullmatch(r"/[\w./+ -]+",str(runtime)):
         raise ValueError("Choose an absolute data directory without desktop field codes or shell characters.")
-    if entry.is_symlink() or runtime.is_symlink():
+    if any(p.is_symlink() for p in (entry,runtime,runtime/MARKER,runtime/"releases")):
         raise ValueError("Refusing to replace a linked installation.")
-    if runtime.exists() and read(runtime / MARKER) != "1":
+    if runtime.exists() and read(runtime/MARKER)!="1":
         raise ValueError("Another installation owns the runtime folder. No files replaced.")
-    if entry.exists() and (not (runtime / MARKER).is_file() or
-                           f'Exec="{runtime / "aorus-desk"}"' not in read(entry).splitlines()):
-        raise ValueError("An existing launcher points elsewhere. Use ./setup.sh --run to try the checkout.")
-    return runtime, entry
+    if entry.exists():
+        if not (runtime/MARKER).is_file():raise ValueError("An existing launcher belongs to another installation.")
+        current_release(runtime,entry)
+    return runtime,entry
 
 
-def deploy(source, data):
-    runtime, entry = destinations(data)
-    text = (source / DESKTOP).read_text()
-    text = text.replace("Exec=aorus-desk", f'Exec="{runtime / "aorus-desk"}"')
-    text = text.replace("Icon=aorus-desk", f'Icon={runtime / "aorus-desk.svg"}')
-    data.mkdir(parents=True, exist_ok=True)
+def fsync_path(path):
+    fd=os.open(path,os.O_RDONLY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def manifest(root):
+    digest=hashlib.sha256()
+    for name in FILES:
+        path=root/name
+        if not path.is_file() or path.is_symlink() or path.resolve()!=root.resolve()/name:
+            raise ValueError(f"Missing or linked application file {name}")
+        if name in PROGRAMS and not os.access(path,os.X_OK):
+            raise ValueError(f"{name} is not executable. Check your mount options.")
+        digest.update(name.encode()+b"\0"+hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def deploy(source,data):
+    data.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=data) as tmp:
-        stage = Path(tmp)
-        (stage / DESKTOP).write_text(text)
-        subprocess.run(["desktop-file-validate", stage / DESKTOP], check=True)
+        stage=Path(tmp)
+        runtime,entry=destinations(data)
+        old=entry.read_bytes() if entry.exists() else None
+        identity=manifest(source)
+        bundle=stage/"payload"
         for name in FILES:
-            target = stage / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source / name, target)
-            if name in PROGRAMS and not os.access(target, os.X_OK):
-                raise ValueError(f"{name} is not executable. Check your mount options.")
-        runtime.mkdir(mode=0o700, exist_ok=True)
-        entry.parent.mkdir(parents=True, exist_ok=True)
-        for path in (runtime / "Examples",runtime / "Examples/Short",runtime / "Examples/Long"):
-            if path.is_symlink():
-                raise ValueError("Expected an ordinary example directory.")
-            path.mkdir(exist_ok=True)
-        (stage / MARKER).write_text("1\n")
-        for name in (*FILES, MARKER):
-            os.replace(stage / name, runtime / name)
-        os.replace(stage / DESKTOP, entry)
+            target=bundle/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(source/name,target)
+            fsync_path(target)
+        if manifest(bundle)!=identity:raise ValueError("Staged application did not verify.")
+        (bundle/".desk-release").write_text(identity+"\n")
+        fsync_path(bundle/".desk-release")
+        for folder in sorted((p for p in bundle.rglob("*") if p.is_dir()),reverse=True):fsync_path(folder)
+        fsync_path(bundle)
+        releases=runtime/"releases"
+        release=releases/identity
+        text=(source/DESKTOP).read_text()
+        text=text.replace("Exec=aorus-desk",f'Exec="{release / "aorus-desk"}"')
+        text=text.replace("Icon=aorus-desk",f'Icon={release / "aorus-desk.svg"}')
+        launcher=stage/DESKTOP
+        launcher.write_text(text)
+        subprocess.run(["desktop-file-validate",launcher],check=True)
+        fsync_path(launcher)
+        if not runtime.exists():
+            initial=stage/"root"
+            initial.mkdir(mode=0o700)
+            (initial/MARKER).write_text("1\n")
+            fsync_path(initial/MARKER)
+            fsync_path(initial)
+            os.rename(initial,runtime)
+            fsync_path(data)
+        releases.mkdir(mode=0o700,exist_ok=True)
+        fsync_path(runtime)
+        if release.is_symlink():raise ValueError("Refusing to replace a linked release.")
+        if not release.exists():
+            os.rename(bundle,release)
+            fsync_path(releases)
+        if read(release/".desk-release")!=identity or manifest(release)!=identity:
+            raise ValueError("Installed application failed verification. Existing launcher preserved.")
+        entry.parent.mkdir(parents=True,exist_ok=True)
+        destinations(data)
+        if (entry.read_bytes() if entry.exists() else None)!=old:
+            raise ValueError("Launcher changed during setup. Retry after reviewing the installation.")
+        # The launcher is the only commit point. Older processes keep their own assets.
+        os.replace(launcher,entry)
+        fsync_path(entry.parent)
     print("Installed. Open AORUS Desk from the application menu.")
-    print("Runtime  ", runtime)
+    print("Runtime  ",release)
+    return release
+
 
 
 def main():

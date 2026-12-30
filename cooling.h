@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "history.h"
+#include "tray_status.h"
+#include "zram.h"
 namespace cooling {
 
 class Details final:public QDialog{
@@ -181,6 +183,7 @@ public:
 static QByteArray encode(const Reading& s){return QJsonDocument(s).toJson(QJsonDocument::Compact)+'\n';}
 
 class Page final:public QWidget{
+    QPointer<ZramPage> swapView;
     QProcess reader,energy;
     QTimer ticker;
     int refreshMs=1000,requestedMs=1000;
@@ -195,8 +198,8 @@ class Page final:public QWidget{
     QLabel *stamp,*foot,*fan,*fanNote,*package,*gpu,*ram,*ramSize,*usable,*ramTemp,*ssd,*hot,*cap,*clock,*battery;
     bool pending=false,stale=true,ending=false;
     double requested=0,wattTime=-100,wattsValue=0;
-    std::function<void(QString,bool)> trayUpdate;
-    std::function<QString(const QJsonObject&,bool)> statusCheck;
+    std::function<void(const deskTray::Display&)> trayUpdate;
+    std::function<deskTray::Reference(const QJsonObject&,bool)> statusCheck;
     QList<Reading> visibleRows()const{
         if(history.empty())return {};
         const qint64 first=qRound64(history.constLast()["boot_s"].toDouble()*1000)-range->currentData().toInt()*1000;
@@ -238,13 +241,15 @@ class Page final:public QWidget{
             QString("%1 samples   ·   %2   ·   %3 suspends since boot").arg(stats.count).arg(stats.status()).arg(val(s["suspends_since_boot"])));
         foot->setStyleSheet("color:"+col(stats.events||stats.ms?warn:muted));
         details->refresh(data,stale);save->setEnabled(true);
-        const QString drift=statusCheck?statusCheck(s,stale):QString();
-        if(trayUpdate)trayUpdate((stale?"Stale":val(s["thermal"]["package_c"]," °C")+"   ·   "+val(s["load_pct"],"% CPU")+
-            "   ·   "+fanText(s)+
-            "\n"+stats.status()+"   ·   RTX "+power)+(drift.isEmpty()?"":"\n"+drift+"   ·   Recheck fan curve"),
-            stats.events||stats.ms||!drift.isEmpty());
+        const auto reference=statusCheck?statusCheck(s,stale):deskTray::Reference{};
+        if(trayUpdate){
+            const auto readings=val(s["thermal"]["package_c"]," °C")+"   ·   "+val(s["load_pct"],"% CPU")+
+                "   ·   "+fanText(s);
+            trayUpdate(deskTray::format(s,stale,readings,stats.status(),power,reference));
+        }
     }
     void markStale(){
+        if(swapView)swapView->markStale();
         if(!stale){stale=true;render();}
         if(history.empty())stamp->setText("Reader unavailable");
     }
@@ -257,15 +262,15 @@ class Page final:public QWidget{
         }
         pending=true;requested=t;requestedMs=refreshMs;
         if(reader.state()==QProcess::NotRunning)
-            reader.start("/usr/bin/python3",{"-I","-B","-u",home()+"telemetry.py","--pipe"});
-        if(reader.write("sample\n")<0){pending=false;markStale();reader.kill();}
+            reader.start("/usr/bin/python3",{"-I","-B","-u",assets()+"telemetry.py","--pipe"});
+        if(reader.write(swapView&&swapView->wantsGroups()?"sample-groups\n":"sample\n")<0){pending=false;markStale();reader.kill();}
     }
     void accept(Reading s){
         double t=s["boot_s"].toDouble();
         if(!valid(s) || (!history.empty() && t<=history.last()["boot_s"].toDouble())){markStale();return;}
         if(!history.empty() && (stale || t-history.last()["boot_s"].toDouble()>5.5 || s["gap"].toBool())){
             s["gap"]=true;
-            for(auto key:{"interval_s","load_pct","new_events","throttle_ms","package_w","ram_w"})s[key]=QJsonValue::Null;
+            for(auto key:{"interval_s","load_pct","new_events","throttle_ms","package_w","ram_w","platform_w","swap_in_mib_s","swap_out_mib_s"})s[key]=QJsonValue::Null;
             auto ages=s["source_age_s"].toObject();ages.remove("energy");s["source_age_s"]=ages;
             s["disks"]=QJsonObject();
         }
@@ -279,6 +284,9 @@ class Page final:public QWidget{
         const auto earliest=qRound64(1000*t)-900000;
         while(!history.empty() && (history.size()>=4501 || qRound64(1000*history.constFirst()["boot_s"].toDouble())<earliest))
             history.removeFirst();
+        // Names belong to this live view only. Strip before history, replay or disk writes.
+        const auto groups=s.take("swap_groups");
+        if(swapView)swapView->observe(s,groups);
         history<<s;
         if(recording.isOpen()){
             auto line=encode(s);
@@ -320,7 +328,7 @@ class Page final:public QWidget{
                 "The helper drops privileges after opening the counter. Power limits stay unchanged.",
                 QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
             ending=false;watts->setText("Stop");
-            energy.start("/usr/bin/pkexec",{"--disable-internal-agent",home()+"aorus-energy"});
+            energy.start("/usr/bin/pkexec",{"--disable-internal-agent",assets()+"aorus-energy"});
         });
         connect(&energy,&QProcess::readyReadStandardOutput,this,[this]{
             while(energy.canReadLine()){
@@ -344,6 +352,7 @@ public:
         const auto data=visibleRows();
         if(!data.isEmpty()){Summary stats(data);top->render(data,stats);bottom->render(data,stats);}
     }
+    bool capturing()const{return recording.isOpen();}
     void setRefresh(int ms){
         if(ms!=200 && ms!=500 && ms!=1000 && ms!=2000 && ms!=5000)return;
         refreshMs=ms;
@@ -451,11 +460,12 @@ public:
         });
         if(live){ticker.setTimerType(Qt::PreciseTimer);ticker.start(refreshMs);QTimer::singleShot(0,this,[this]{request();});}
     }
-    void setTray(std::function<void(QString,bool)> notify){trayUpdate=std::move(notify);}
+    void setTray(std::function<void(const deskTray::Display&)> notify){trayUpdate=std::move(notify);}
     void setInspector(std::function<void(Reading)> open){
         top->graph->link(bottom->graph,open);bottom->graph->link(top->graph,std::move(open));
     }
-    void setObserver(std::function<QString(const QJsonObject&,bool)> notify){statusCheck=std::move(notify);}
+    void setSwapView(ZramPage* view){swapView=view;}
+    void setObserver(std::function<deskTray::Reference(const QJsonObject&,bool)> notify){statusCheck=std::move(notify);}
     QList<Reading> recentSamples()const{return history;}
     ~Page()override{
         ticker.stop();recording.close();

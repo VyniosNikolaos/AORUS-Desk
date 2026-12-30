@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """AORUS Desk read-only sampler. One JSON reply per request, no hardware writes."""
 import argparse
+import os
 import hashlib
 from functools import lru_cache
 from datetime import datetime
@@ -8,6 +9,9 @@ import json
 import re
 import sys as runtime
 from pathlib import Path
+import runpy
+
+quality=runpy.run_path(str(Path(__file__).with_name("reader_quality.py")))
 import time
 
 
@@ -200,6 +204,194 @@ def installed_ram_gib(inventory):
     return installed / 2**30 if installed else None
 
 
+def zram_stats(sys, proc):
+    """Combine active ZRAM swap devices only. Never return paths to swap files."""
+    raw = read(proc / "swaps")
+    if not raw or not raw.startswith("Filename"):
+        return {}
+    devices = {}
+    other = False
+    for line in raw.splitlines()[1:]:
+        fields = line.rsplit(None, 4)
+        if len(fields) != 5 or not fields[2].isdecimal() or not fields[3].isdecimal():
+            return {}
+        name, kind, size, used, _ = fields
+        if not re.fullmatch(r"/dev/zram[0-9]+", name) or kind != "partition":
+            other = True
+            continue
+        if int(used) > int(size) or name in devices:
+            return {}
+        devices[name] = (int(size), int(used))
+    result = {"devices": len(devices), "other_swap": other}
+    if not devices:
+        return result
+    result.update(total_gib=sum(pair[0] for pair in devices.values()) / 2**20,
+                  used_gib=sum(pair[1] for pair in devices.values()) / 2**20)
+    algorithms = set()
+    original = compressed = allocated = 0
+    complete = True
+    backing = set()
+    extras = []
+    for name in devices:
+        root = sys / "block" / Path(name).name
+        algorithm = re.search(r"\[([a-zA-Z0-9_-]+)\]", read(root / "comp_algorithm") or "")
+        if algorithm:
+            algorithms.add(algorithm[1])
+        mode = read(root / "backing_dev")
+        backing.add("unknown" if not mode else "none" if mode == "none" else "enabled")
+        fields = (read(root / "mm_stat") or "").split()
+        if len(fields) < 3 or not all(n.isdecimal() for n in fields[:3]):
+            complete = False
+            continue
+        orig, comp, mem = map(int, fields[:3])
+        if len(fields)>=8 and all(x.isdecimal() for x in fields[4:8]):
+            extras.append(tuple(int(fields[n]) for n in (4,5,7)))
+        original += orig
+        compressed += comp
+        allocated += mem
+    result["algorithms"] = sorted(algorithms)
+    result["backing"] = "enabled" if "enabled" in backing else "unknown" if "unknown" in backing else "none"
+    if complete:
+        result.update(original_gib=original / 2**30, compressed_gib=compressed / 2**30,
+                      ram_gib=allocated / 2**30)
+        result.update(gap_gib=result['used_gib']-original/2**30,overhead_gib=(allocated-compressed)/2**30)
+        if len(extras)==len(devices):
+            result.update(same=sum(a[1] for a in extras),huge=sum(a[2] for a in extras))
+            if len(extras)==1:
+                result['peak_gib']=extras[0][0]/2**30
+        if compressed:
+            result["ratio"] = original / compressed
+        # A writeback device may hold part of the uncompressed equivalent.
+        # Do not attribute those savings to RAM compression.
+        if result["backing"] == "none":
+            result["saved_gib"] = (original - allocated) / 2**30
+            if allocated:result['effective']=original/allocated
+            if original:result['saving_pct']=100*(original-allocated)/original
+    return result
+
+
+def swap_counters(proc):
+    values = dict(re.findall(r"^(pswpin|pswpout)\s+(\d+)$", read(proc / "vmstat") or "", re.M))
+    return [int(values[k]) for k in ("pswpin", "pswpout")] if len(values) == 2 else None
+
+
+def group_name(unit):
+    """Keep only an application or unit name, without launch IDs or paths."""
+    name = re.sub(r"\.(scope|slice|service)$", "", unit).split("@")[0]
+    name = re.sub(r"^app-(?:flatpak-|gnome-)?", "", name)
+    name = re.sub(r"-(?:[0-9]+|[0-9a-f]{16,})$", "", name)
+    name = name.replace(r"\x2d", "-")
+    return "".join(c for c in name if c.isprintable())[:72] or "Other"
+
+
+def swap_groups(sys, proc, history=None, now=0):
+    """Bounded, opt-in, live-only summary. No command lines or environment data."""
+    root = sys / "fs/cgroup"
+    totals = {}
+    traffic, active = {}, {}
+    scale = os.sysconf("SC_PAGE_SIZE") / 1048576
+    def track(node, display):
+        if history is None:
+            return
+        stats = dict(re.findall(r"^(pswpin|pswpout)\s+(\d+)$", read(node / "memory.stat") or "", re.M))
+        try:
+            key = node.stat().st_ino
+        except OSError:
+            return
+        if len(stats) != 2:
+            traffic.setdefault(display, []).append(None)
+            return
+        counts = [int(stats[k]) for k in ("pswpin","pswpout")]
+        last, counters, cumulative = history.get(key, (now, None, [0.,0.]))
+        delta = deltas(counters, counts)
+        dt = now - last
+        item = None
+        if delta and 0 < dt <= 36:
+            amount = [p * scale for p in delta]
+            cumulative = [a+b for a,b in zip(cumulative, amount)]
+            item = [p/dt for p in amount] + cumulative
+        elif counters is not None and delta is None:
+            cumulative = [0.,0.]
+        active[key] = (now, counts, cumulative)
+        traffic.setdefault(display, []).append(item)
+
+    partial = False
+    def add(name, value):
+        if value > 0:
+            totals[name] = totals.get(name, 0) + value
+
+    # A cgroup's total already includes its descendants. Descend through
+    # slices and user managers, then count each service/scope subtree once.
+    pending = [root]
+    budget = 4096
+    available = False
+    while pending and budget:
+        parent = pending.pop()
+        try:
+            for node in parent.iterdir():
+                if node.is_symlink() or not node.is_dir():
+                    continue
+                budget -= 1
+                value = number(node / "memory.swap.current")
+                if value is not None:
+                    available = True
+                name = node.name
+                if value != 0 or history is not None:
+                    if value is None or name.endswith(".slice") or re.fullmatch(r"user@\d+\.service", name):
+                        pending.append(node)
+                    else:
+                        display = group_name(name)
+                        if name.endswith(".scope"):
+                            group = (read(node / "cgroup.procs") or "").split(None, 1)
+                            if group and group[0].isdigit():
+                                comm = read(proc / group[0] / "comm")
+                                if comm:
+                                    display = group_name(comm) + " · " + group[0]
+                        add(display, value)
+                        track(node, display)
+                if not budget:
+                    partial = True
+                    break
+        except OSError:
+            partial = True
+    source = "cgroup" if available else "unavailable"
+    if not available:
+        # VmSwap excludes shared memory. It is an estimate on older systems.
+        partial = False
+        try:
+            for node in proc.iterdir():
+                if not node.name.isdecimal():
+                    continue
+                budget -= 1
+                if budget <= 0:
+                    partial = True
+                    break
+                status = read(node / "status") or ""
+                name = re.search(r"^Name:\s*(.+)$", status, re.M)
+                swap = re.search(r"^VmSwap:\s*(\d+) kB", status, re.M)
+                if name and swap:
+                    source = "process"
+                    add(group_name(name[1]), int(swap[1]) * 1024)
+                elif not status:
+                    partial = True
+        except OSError:
+            partial = True
+    if history is not None:
+        history.clear()
+        history.update(active)
+    rows = []
+    for name in totals.keys() | traffic.keys():
+        row = dict(name=name, bytes=totals.get(name,0))
+        values = traffic.get(name)
+        if values and all(values):
+            row.update(zip(("in_rate","out_rate","in_total","out_total"),map(sum,zip(*values))))
+        if row["bytes"] or row.get("in_rate") or row.get("out_rate") or row.get("in_total") or row.get("out_total"):
+            rows.append(row)
+    rows.sort(key=lambda r:(-r["bytes"],r["name"]))
+    return {"source":source, "partial":partial or len(rows)>256,
+            "rows":rows[:256 if history is not None else 10]}
+
+
 def pressure(path):
     return {kind: float(value) for kind, value in re.findall(
         r"^(some|full) avg10=(\d+(?:\.\d+)?)\s", read(path) or "", re.MULTILINE)
@@ -240,7 +432,7 @@ def fresh_sample(boot, path):
         data = json.loads(raw)
         if not isinstance(data, dict) or type(data.get("boot_s")) not in (int, float):
             return {}
-        if not -0.10 <= boot - data["boot_s"] <= 3.5:
+        if not quality["fresh"](boot,data["boot_s"],3.5):
             return {}
         return data
     except (OSError, ValueError, UnicodeError, OverflowError):
@@ -249,8 +441,9 @@ def fresh_sample(boot, path):
 
 def meter_sample(boot, path=Path("/run/aorus-desk-energy/sample.json"), ages=None):
     data = fresh_sample(boot, path)
-    result = {key: data[key] for key in ("package_w", "ram_w")
-              if type(data.get(key)) in (int, float) and 0 <= data[key] < 500}
+    result=quality["energy"](data)
+    if "psys_raw_w" in result:
+        result["meter_time"] = data["boot_s"]
     if result and ages is not None:
         ages["energy"] = round(max(0, boot - data["boot_s"]), 3)
     return result
@@ -259,12 +452,11 @@ def meter_sample(boot, path=Path("/run/aorus-desk-energy/sample.json"), ages=Non
 def memory_temperatures(thermal, boot, path=Path("/run/aorus-desk-ram/sample.json"), ages=None):
     data = fresh_sample(boot, path)
     sensors = thermal["other_c"]
-    for key in ("1-0050", "1-0052"):
-        if type(data.get(key)) in (int, float) and -40 <= data[key] <= 125:
-            if "spd5118/" + key not in sensors:
-                sensors["spd5118/" + key] = data[key]
-                if ages is not None:
-                    ages["ram_temperature"] = round(max(0, boot - data["boot_s"]), 3)
+    for key,value in quality["ram"](data).items():
+        if "spd5118/" + key not in sensors:
+            sensors["spd5118/" + key] = value
+            if ages is not None:
+                ages["ram_temperature"] = round(max(0, boot - data["boot_s"]), 3)
     thermal["spd5118_max_c"] = max((v for k, v in sensors.items()
                                     if k.startswith("spd5118/") and v is not None), default=None)
 
@@ -283,26 +475,10 @@ def archive_readings(boot, disks, path=Path("/run/aorus-desk-hdd/sample.json"),
     for key, rec in data.items():
         if not re.fullmatch(r"sd[a-z]+", key) or key not in disks or not isinstance(rec, dict):
             continue
-        seq, stamp, label = rec.get("diskseq"), rec.get("boot_s"), rec.get("label")
-        if (type(seq) is not int or seq<=0 or seq!=number(block/key/"diskseq") or
-                label not in ("Disk A","Disk B") or type(stamp) not in (int,float) or
-                not 0 <= stamp <= boot):
+        try:
+            result[key]=quality["hdd"](rec,boot,number(block/key/"diskseq"))
+        except (ValueError,TypeError,KeyError,OverflowError):
             continue
-        age = boot-stamp
-        state = rec.get("state")
-        if state not in ("ok","idle","low_power","unknown","error","unavailable"):
-            continue
-        period=rec.get("poll_s",30)
-        if type(period) is not int or period not in (10,30,60):
-            continue
-        info = {"label":label,"state":"stale" if age>period+15 else state,
-                "age_s":round(age,2),"poll_s":period}
-        if info["state"]=="ok":
-            value = rec.get("c")
-            if type(value) not in (float,int) or not -20<=value<=100:
-                continue
-            info["c"] = value
-        result[key] = info
     return result
 
 
@@ -316,12 +492,13 @@ def battery_sample(bat):
         value = field(name)
         return int(value) if value and re.fullmatch(r"-?\d+", value) else None
     current, voltage = numeric("current_now"), numeric("voltage_now")
+    direct = numeric("power_now")
     return {"status": field("status"), "percent": numeric("capacity"),
             "now_uah": numeric("charge_now"), "full_uah": numeric("charge_full"),
             "design_uah": numeric("charge_full_design"),
             "voltage_v": voltage/1e6 if voltage is not None else None,
             "current_a": current/1e6 if current is not None else None,
-            "flow_w": round(abs(current * voltage)/1e12, 2)
+            "flow_w": round(abs(direct)/1e6, 2) if direct is not None else round(abs(current * voltage)/1e12, 2)
             if current is not None and voltage is not None else None}
 
 
@@ -451,6 +628,9 @@ def deltas(prev, now):
     return [n - p for p, n in zip(prev, now)]
 
 
+PlatformCheck=quality["PlatformCheck"]
+
+
 class Monitor:
     def __init__(self, sys=Path("/sys"), proc=Path("/proc")):
         self.sys, self.proc = sys, proc
@@ -459,8 +639,10 @@ class Monitor:
         self.power_profile = None
         self.ctrl, self.ctrl_at = {}, -100
         self.ctrl_version = None
+        self.swap_history = {}
+        self.platform_check = PlatformCheck()
 
-    def next(self):
+    def next(self, include_groups=False):
         boot = time.clock_gettime(time.CLOCK_BOOTTIME)
         version = read(self.sys / DRIVER / "version")
         if (version != self.ctrl_version or boot - self.ctrl_at >= 30 or
@@ -473,9 +655,22 @@ class Monitor:
             self.ctrl_at = boot
         s = sample(self.sys, self.proc, self.ctrl)
         s["controller_age_s"] = int(boot - self.ctrl_at) if self.ctrl else None
+        s["zram"] = zram_stats(self.sys, self.proc)
+        swaps = swap_counters(self.proc)
         cpu, disks = counters(self.proc)
         rapl = self.sys / "class/powercap/intel-rapl:0"
         energy = number(rapl / "energy_uj") if read(rapl / "name") == "package-0" else None
+        # PSys is optional and often restricted. Never request elevation.
+        if not hasattr(self, "platform_domain"):
+            self.platform_domain = next((p for p in (self.sys / "class/powercap").glob("intel-rapl:*")
+                                         if read(p / "name") == "psys"), None)
+        domain = self.platform_domain
+        platform = number(domain / "energy_uj") if domain else None
+        before = getattr(self, "platform_previous", None)
+        self.platform_previous = platform
+        s["platform_w"] = None
+        raw_psys = None
+        meter = {}
         throttle = s["package_throttle"]
         counts = [throttle["count"], throttle["total_time_ms"]]
         suspend = s["suspends_since_boot"]
@@ -486,13 +681,23 @@ class Monitor:
                  load_pct=None, disks={}, package_w=None, ram_w=None, new_events=None, throttle_ms=None,
                  energy_readable=energy is not None, gap=False, new_suspends=None)
         if self.last is not None:
-            start, old_cpu, old_disks, old_energy, old_counts, previous_sleep = self.last
+            start, old_cpu, old_disks, old_energy, old_counts, previous_sleep, old_swaps = self.last
             dt = boot - start
             ds = deltas([previous_sleep], [suspend])
             s["new_suspends"] = ds[0] if ds else None
             s["gap"] = not (0.05 <= dt <= 5.5) or bool(s["new_suspends"])
             if not s["gap"]:
                 s["interval_s"] = round(dt, 3)
+                if before is not None and platform is not None:
+                    change = platform - before
+                    if change < 0:
+                        change += number(domain / "max_energy_range_uj") or 0
+                    if 0 <= change < dt * 1e9:
+                        raw_psys = round(change / (1e6 * dt), 2)
+                pages = deltas(old_swaps, swaps)
+                if pages:
+                    scale = os.sysconf("SC_PAGE_SIZE") / (2**20 * dt)
+                    s.update(swap_in_mib_s=pages[0] * scale, swap_out_mib_s=pages[1] * scale)
                 dc = deltas(old_cpu, cpu)
                 if dc and dc[0] > 0:
                     s["load_pct"] = round(100 * min(dc[0], dc[1]) / dc[0], 1)
@@ -525,9 +730,26 @@ class Monitor:
             elif energy is not None:
                 s["source_age_s"].pop("energy", None)
             s["ram_w"] = meter.get("ram_w")
+            for key in ("cores_w","igpu_w"):
+                v=meter.get(key)
+                if v is not None and meter.get("package_w") is not None and v<=meter["package_w"]+0.1:
+                    s[key]=v
+        raw_psys=meter.get("psys_raw_w",raw_psys)
+        s["psys_raw_w"]=raw_psys
+        package=meter.get("package_w") if "meter_time" in meter else s["package_w"]
+        bat=s.get("battery") or {}
+        flow=bat.get("flow_w") if bat.get("status")=="Discharging" else None
+        s["platform_w"]=self.platform_check.add(meter.get("meter_time",boot),raw_psys,package,s.get("ac_online"),flow)
+        s["psys_status"]=self.platform_check.status
+        s["psys_stamp"]=meter.get("meter_time")
         if self.power_profile:
             s["source_age_s"]["desktop_profile"] = round(boot - self.profile_at, 3)
-        self.last = (boot, cpu, disks, energy, counts, suspend)
+        self.last = (boot, cpu, disks, energy, counts, suspend, swaps)
+        if s["gap"]:
+            # Preserve previously observed totals, rebase rates on the next reading.
+            self.swap_history={key:(boot,None,amount) for key,(_,_,amount) in self.swap_history.items()}
+        if include_groups:
+            s["swap_groups"] = swap_groups(self.sys, self.proc, self.swap_history, boot)
         return s
 
 
@@ -616,6 +838,6 @@ if __name__ == "__main__":
         raise SystemExit(0)
     monitor = Monitor()
     for request in (runtime.stdin if args.pipe else ["sample"]):
-        if request.strip() != "sample":
+        if request.strip() not in ("sample", "sample-groups"):
             break
-        print(json.dumps(monitor.next(), separators=(",", ":"), allow_nan=False), flush=True)
+        print(json.dumps(monitor.next(include_groups=request.strip()=="sample-groups"), separators=(",", ":"), allow_nan=False), flush=True)

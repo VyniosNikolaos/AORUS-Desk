@@ -129,7 +129,12 @@ static const QList<Metric> metrics={
     {"RAM available","memory.ram_available_gib"," GiB",2},
     {"Memory pressure","memory.some_avg10_pct","%",2},
     {"Swap used","memory.swap_used_gib"," GiB",2},
-    {"RAM power","ram_w"," W",1}
+    {"RAM power","ram_w"," W",1},
+    {"ZRAM occupied","zram.ram_gib"," GiB",2},
+    {"ZRAM savings","zram.saved_gib"," GiB",2},
+    {"Compression","zram.ratio","×",2},
+    {"Swap in","swap_in_mib_s"," MiB/s",3},
+    {"Swap out","swap_out_mib_s"," MiB/s",3}
 };
 struct Summary{
     int count=0,thermalSamples=0,gaps=0;

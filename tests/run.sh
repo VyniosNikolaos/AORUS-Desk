@@ -7,11 +7,17 @@ ulimit -c 0
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 /usr/bin/python3 -I -B tests/test_telemetry.py
+/usr/bin/python3 -I -B tests/test_zram.py
+/usr/bin/python3 -I -B tests/test_resources.py
+/usr/bin/python3 -IB tests/test_components.py
+/usr/bin/python3 -IB tests/test_manager.py
+/usr/bin/python3 -IB tests/test_devices.py
+bash tests/test_optional.sh
 /usr/bin/python3 -I -B tests/test_hdd.py
 /usr/bin/python3 -I -B tests/test_endurance.py
 /usr/bin/python3 -I -B tests/test_base_cap.py
 /usr/bin/python3 -I -B tests/test_setup.py
-cp ./*.cpp ./*.h ./*.svg ./*.desktop build.sh telemetry.py energy_reader.py "$work/"
+cp ./*.cpp ./*.h ./*.svg ./*.desktop build.sh telemetry.py resources.py reader_quality.py components.py energy_reader.py "$work/"
 cp -r tests "$work/"
 /usr/bin/python3 -I -B tests/make_fixtures.py "$work"
 cd "$work"

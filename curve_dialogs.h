@@ -119,7 +119,7 @@ class CheckDialog final:public QDialog{
         if(reader.state()!=QProcess::NotRunning)return;
         tabs->setCurrentIndex(1);compare->setEnabled(false);exportBtn->setEnabled(false);
         failure->hide();observed->setText("Reading twice and checking status…");timeout.start(15000);
-        reader.start("/usr/bin/python3",{"-I","-B",home()+"telemetry.py","--snapshot"});
+        reader.start("/usr/bin/python3",{"-I","-B",assets()+"telemetry.py","--snapshot"});
     }
     void saveReport(){
         auto path=QFileDialog::getSaveFileName(this,"Export offline report",home()+"Curve review-"+

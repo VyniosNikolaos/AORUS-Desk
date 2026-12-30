@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-only
+pkgbase=aorus-desk
+pkgname=(aorus-desk aorus-desk-monitoring aorus-desk-storage)
+pkgver=4.5.1
+pkgrel=1
+pkgdesc='Linux hardware dashboard, profiles and offline fan curve editor'
+arch=(x86_64)
+license=(GPL-3.0-only)
+makedepends=(qt6-base qt6-svg desktop-file-utils python clang bpf libbpf)
+options=(!debug !lto)
+source=(desk-source.tar.gz)
+sha256sums=('@SOURCE_SHA256@')
+
+build() {
+    cd desk
+    bash build.sh
+    g++ -std=c++20 -Wall -Wextra -O2 -D_FORTIFY_SOURCE=3 -fstack-protector-strong \
+        -Wl,-z,now,-z,relro limits_reader.cpp -o limits-reader
+    bash build-traffic.sh "$PWD/traffic-reader"
+}
+
+check() {
+    cd desk
+    ./limits-reader --test
+    ./ram-reader --test
+    for test in tests/test_{components,manager,devices}.py; do python3 -IB "$test"; done
+    QT_QPA_PLATFORM=offscreen ./aorus-desk --version | grep -Fx "AORUS Desk $pkgver"
+}
+
+package_aorus-desk() {
+    depends=(qt6-base qt6-svg python python-dbus udisks2 gcc-libs glibc)
+    optdepends=('aorus-desk-monitoring: manage optional readers'
+                'aorus-desk-storage: supported USB drive temperatures'
+                'aorus-desk-sensors-dkms: verified FF2 tachometers'
+                'polkit: authorization for hardware helpers')
+    cd desk
+    local ui="$pkgdir/usr/lib/aorus-desk-ui"
+    install -Dm755 -t "$ui" aorus-desk aorus-power aorus-led-control aorus-energy
+    install -Dm644 -t "$ui" reader_quality.py components.py resources.py telemetry.py endurance.py aorus-desk.svg chevron.svg
+    printf '%s\n' "$pkgver" > "$ui/.native-package"
+    if [[ -d Examples ]]; then cp -r Examples "$ui/"; fi
+    install -d "$pkgdir/usr/bin"
+    ln -s ../lib/aorus-desk-ui/aorus-desk "$pkgdir/usr/bin/aorus-desk"
+    install -Dm644 local.aorus-desk.desktop "$pkgdir/usr/share/applications/local.aorus-desk.desktop"
+    install -Dm644 aorus-desk.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/aorus-desk.svg"
+    install -Dm644 COMPONENTS.md "$pkgdir/usr/share/doc/aorus-desk/COMPONENTS.md"
+}
+
+package_aorus-desk-monitoring() {
+    pkgdesc='Optional AORUS Desk managed monitoring and authorization'
+    depends=("aorus-desk=$pkgver" polkit systemd libbpf python gcc-libs glibc)
+    cd desk
+    local base="$pkgdir/usr/lib/aorus-desk-management"
+    install -Dm755 component_admin.py "$base/manage"
+    install -Dm755 component_upgrade.py "$base/upgrade"
+    install -Dm644 -t "$base" reader_quality.py components.py install-energy.py
+    install -Dm755 -t "$base/payload" limits-reader traffic-reader ram-reader
+    install -Dm644 -t "$base/payload" energy_reader.py aorus-desk-{energy,ram,limits,network@}.service
+    local key
+    for key in limits energy network ram; do
+        printf '%s-%s\n' "$pkgver" "$pkgrel" > "$base/payload/$key.release"
+    done
+    install -Dm644 org.aorusdesk.monitor.policy "$pkgdir/usr/share/polkit-1/actions/org.aorusdesk.monitor.policy"
+    install -Dm644 95-aorus-desk.hook "$pkgdir/usr/share/libalpm/hooks/95-aorus-desk.hook"
+}
+
+package_aorus-desk-storage() {
+    pkgdesc='Optional restricted WD temperature reader payload'
+    depends=("aorus-desk-monitoring=$pkgver" smartmontools)
+    cd desk
+    install -Dm644 -t "$pkgdir/usr/lib/aorus-desk-management/payload" hdd_reader.py aorus-desk-hdd.service
+    printf '%s-%s\n' "$pkgver" "$pkgrel" > "$pkgdir/usr/lib/aorus-desk-management/payload/hdd.release"
+}

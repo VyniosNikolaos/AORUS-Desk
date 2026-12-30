@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Unprivileged Desk sampler. systemd supplies read-only energy FDs, no control paths."""
 import fcntl
+import re
 import json
 import os
 from pathlib import Path
@@ -21,11 +22,18 @@ def watts(old, new, maximum, seconds):
     return round(value, 2) if 0 <= value < 500 else None
 
 
+def verified_pp1():
+    # Avoid applying the specific uncore mapping to other processor models.
+    first=Path("/proc/cpuinfo").read_text().split("\n\n",1)[0]
+    fields=dict((k.strip(),v.strip()) for k,v in (line.split(":",1) for line in first.splitlines() if ":" in line))
+    return (fields.get("vendor_id"),fields.get("cpu family"),fields.get("model"))==("GenuineIntel","6","183")
+
+
 def load_counters():
     if os.geteuid() == 0 or os.environ.get("LISTEN_PID") != str(os.getpid()):
         raise RuntimeError("Run as the unprivileged Desk service")
     names = os.environ.get("LISTEN_FDNAMES", "").split(":")
-    if len(names) != int(os.environ.get("LISTEN_FDS", "0")) or not 1 <= len(names) <= 2:
+    if len(names) != int(os.environ.get("LISTEN_FDS", "0")) or not 1 <= len(names) <= 5:
         raise RuntimeError("Invalid descriptor count")
     result = {}
     for fd, name in enumerate(names, 3):
@@ -33,8 +41,9 @@ def load_counters():
             raise RuntimeError("Expected read-only descriptor")
         if name == "package":
             domain, label = PACKAGE, "package-0"
-        elif name.startswith("dram-") and name[5:].isdecimal():
-            domain, label = PACKAGE.with_name(f"intel-rapl:0:{name[5:]}"), "dram"
+        elif re.fullmatch(r"(dram|core|uncore|psys)-[0-9]+",name):
+            label,index=name.split("-")
+            domain=PACKAGE.with_name(("intel-rapl:" if label=="psys" else "intel-rapl:0:")+index)
         else:
             raise RuntimeError("Unexpected counter name")
         # PrivateNetwork gives the reader a separate sysfs superblock, so
@@ -45,10 +54,16 @@ def load_counters():
         if actual != expected or os.fstat(fd).st_ino != expected.stat().st_ino:
             raise RuntimeError(f"Unexpected counter file {actual}, expected {expected}")
         if (domain / "name").read_text().strip() != label:
-            if label == "dram":
+            if label != "package-0":
                 continue  # Subdomain order can change across kernels.
             raise RuntimeError("Package identity changed")
-        result["ram_w" if label == "dram" else "package_w"] = (
+        if label=="uncore" and not verified_pp1():
+            continue
+        key={"dram":"ram_w","package-0":"package_w","core":"cores_w",
+             "uncore":"igpu_w","psys":"psys_raw_w"}[label]
+        if key in result:
+            raise RuntimeError("Duplicate domain")
+        result[key] = (
             fd, int((domain / "max_energy_range_uj").read_text()))
     if "package_w" not in result:
         raise RuntimeError("No package counter")

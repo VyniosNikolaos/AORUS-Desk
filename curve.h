@@ -255,7 +255,7 @@ class Page final:public QWidget{
         if(reading || !confirmChanges())return;
         reading=true;refresh();
         timeout.start(15000);
-        reader.start("/usr/bin/python3",{"-I","-B",home()+"telemetry.py","--snapshot"});
+        reader.start("/usr/bin/python3",{"-I","-B",assets()+"telemetry.py","--snapshot"});
     }
     void received(int rc,QProcess::ExitStatus exit){
         timeout.stop();reading=false;refresh();
@@ -305,8 +305,8 @@ class Page final:public QWidget{
         connect(close,&QPushButton::clicked,&dlg,&QDialog::accept);dlg.exec();
     }
 public:
-    QString observe(const QJsonObject& s,bool stale){
-        watch.inspect(s,stale);showWatch();return watch.reason;
+    deskTray::Reference observe(const QJsonObject& s,bool stale){
+        watch.inspect(s,stale);showWatch();return watch.trayReference(s);
     }
     void presentLibrary(){if(!QApplication::activeModalWidget())showLibrary();}
     void showReview(){
@@ -337,7 +337,7 @@ public:
         menu->addAction("Open example",this,[this]{
             if(reading||dragging)return;
             Document sample;
-            auto error=sample.open(home()+"Examples/demo.json");
+            auto error=sample.open(assets()+"Examples/demo.json");
             if(!error.isEmpty()){warning("Run build.sh to generate the offline example.");return;}
             if(confirmChanges())adopt(sample);
         });

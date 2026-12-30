@@ -82,8 +82,8 @@ public:
         auto history=button("Recent"),demo=button("5 min"),longer=button("10 min"),open=button("Open recording…",true);
         for(auto b:{history,demo,longer,open})h->addWidget(b);
         history->setEnabled(recent.size()>=2);
-        auto path=home()+"Examples/Short/Short example.jsonl";demo->setVisible(QFileInfo::exists(path));
-        auto trial=home()+"Examples/Long/Extended example.jsonl";longer->setVisible(QFileInfo::exists(trial));
+        auto path=assets()+"Examples/Short/Short example.jsonl";demo->setVisible(QFileInfo::exists(path));
+        auto trial=assets()+"Examples/Long/Extended example.jsonl";longer->setVisible(QFileInfo::exists(trial));
         demo->setToolTip("Replay a synthetic five-minute workload.");
         longer->setToolTip("Replay a synthetic ten-minute workload.");
         source=label("",9,muted);v->addWidget(source);

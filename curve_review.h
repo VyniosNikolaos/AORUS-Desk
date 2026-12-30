@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "profiles.h"
+#include "tray_status.h"
 #include "rehearsal.h"
 
 namespace curves {
@@ -51,6 +52,34 @@ struct Watch {
         else if(differs(ctx,"profile","power_profile")||differs(ctx,"turbo_disabled")||differs(ctx,"dynamic_boost")||
                 differs(ctx,"max_perf_pct")||differs(ctx,"min_perf_pct")||differs(ctx,"policies")||
                 differs(ctx,"package_limits_w"))reason="Power policy changed";
+    }
+    // A changed session invalidates comparisons. Keep that latch even when the
+    // tray can explain the reference age without implying a thermal incident.
+    deskTray::Reference trayReference(const QJsonObject& s)const{
+        if(reason.isEmpty())return {};
+        if(reason!="System or session changed"||!historical)return {reason,true};
+        const auto p=seen.payload(),id=p["identity"].toObject(),proof=p["evidence"].toObject();
+        auto differs=[&](QString key,QString live){
+            return !id.value(key).isNull()&&id.contains(key)&&id.value(key)!=s[live];
+        };
+        if(differs("product_name","model")||differs("bios_version","bios")||
+           differs("ec_firmware_release","ec_firmware_release")||differs("version","driver_version")||
+           differs("srcversion","driver_srcversion"))return {"Device, firmware or driver differs",true};
+        auto ctl=p["controller"].toObject();
+        if(!s["sensor_module"].toBool()||!s["snapshot_supported"].toBool()||
+           !s["fan_flags"].isObject()||s["controller_age_s"].toInt(99)>35)return {"Controller data unavailable",true};
+        if(!s["thermal"]["rpm"]["fan1"].isDouble()||!s["thermal"]["rpm"]["fan2"].isDouble())
+            return {"Fan reading missing",true};
+        if(ctl.value("flags")!=s["fan_flags"]||ctl.value("fan1_raw")!=s["fan1_raw"])
+            return {"Fan status differs from snapshot",true};
+        if(ctl.value("charge_mode_raw")!=s["charge_mode_raw"]||ctl.value("charge_limit")!=s["charge_limit"])
+            return {"Charge settings differ from snapshot",true};
+        if(!s["kernel"].isString()||!s["boot_fingerprint"].isString()||!s["suspends_since_boot"].isDouble())
+            return {"Session identity unavailable",true};
+        if(differs("kernel","kernel"))return {"Snapshot from another kernel",false};
+        if(proof.value("boot_fingerprint")!=s["boot_fingerprint"])return {"Snapshot from another boot",false};
+        if(proof.value("suspends")!=s["suspends_since_boot"])return {"Snapshot predates resume",false};
+        return {reason,true};
     }
     QString description()const{
         if(!seen.loaded)return "No table comparison yet. Use Compare now to request two readbacks.";

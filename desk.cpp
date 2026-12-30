@@ -7,7 +7,13 @@
 #include <algorithm>
 using namespace std;
 
-static QString home(){return QCoreApplication::applicationDirPath()+"/";}
+static QString assets(){return QCoreApplication::applicationDirPath()+"/";}
+static QString home(){
+    if(QFileInfo::exists(assets()+".desk-release")&&QFileInfo::exists(assets()+"../../.desk-user-install"))
+        return QDir::cleanPath(assets()+"../..")+"/";
+    if(!QFileInfo::exists(assets()+".native-package"))return assets();
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/aorus-desk-native/";
+}
 static QColor textColor,muted,teal,blue,boxColor,lineColor,baseColor,warn,subtle;
 static QString col(const QColor &c){return c.name();}
 static QLabel* label(QString s,int size=0,QColor color=QColor(),bool bold=false){
@@ -92,7 +98,7 @@ class Storage:public QWidget{
     void read(){
         if(reader->state()!=QProcess::NotRunning)return;
         refresh->setEnabled(false);state->setText("Reading NVMe SMART…");
-        reader->start("/usr/bin/python3",{"-I",home()+"endurance.py"});
+        reader->start("/usr/bin/python3",{"-I",assets()+"endurance.py"});
     }
 public:
     Storage(){
@@ -353,7 +359,7 @@ public:
         connect(connectBtn,&QPushButton::clicked,this,[this]{
             if(connected){helper->write("exit\n");helper->closeWriteChannel();enable(true);return;}
             message("Waiting for authorization and controller readback…");enable(true);
-            helper->start("/usr/bin/pkexec",{"--disable-internal-agent",home()+"aorus-led-control","--session"});
+            helper->start("/usr/bin/pkexec",{"--disable-internal-agent",assets()+"aorus-led-control","--session"});
         });
         connect(helper,&QProcess::readyReadStandardOutput,this,[this]{answer();});
         connect(helper,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
@@ -380,10 +386,14 @@ public:
 #include "cooling.h"
 #include "overview.h"
 #include "sampling.h"
+#include "resources.h"
 #include "curve.h"
 #include "power_page.h"
+#include "components.h"
 #ifdef DESK_TEST
 #include "tests/cooling-tests.h"
+#include "tests/zram-tests.h"
+#include "tests/resource-tests.h"
 #include "tests/curve-tests.h"
 #include "tests/power-tests.h"
 #endif
@@ -395,11 +405,11 @@ int main(int argc,char** argv){
 #endif
     QApplication app(argc,argv);
     app.setApplicationName("AORUS Desk");
-    app.setApplicationVersion("2.7");
+    app.setApplicationVersion("4.5.1");
     auto args=app.arguments();
-    if(args.contains("--version")){puts("AORUS Desk 2.7");return 0;}
+    if(args.contains("--version")){puts("AORUS Desk 4.5.1");return 0;}
     const bool reviewComfort=args.size()==2 && args.at(1)=="--review-comfort";
-    QByteArray requested=reviewComfort?"power":args.contains("--lighting")?"lighting":args.contains("--tray")?"tray":
+    QByteArray requested=args.contains("--resources")?"resources":args.contains("--gpu")?"gpu":args.contains("--processes")?"processes":args.contains("--zram")?"zram":reviewComfort?"power":args.contains("--lighting")?"lighting":args.contains("--tray")?"tray":
         args.contains("--power")?"power":args.contains("--profiles")?"profiles":args.contains("--review")?"review":
         args.contains("--curve")?"curve":args.contains("--cooling")?"cooling":args.contains("--health")?"health":"overview";
 #ifndef DESK_TEST
@@ -426,7 +436,7 @@ int main(int argc,char** argv){
     }
 #endif
     app.setDesktopFileName("local.aorus-desk");
-    app.setWindowIcon(QIcon(home()+"aorus-desk.svg"));
+    app.setWindowIcon(QIcon(assets()+"aorus-desk.svg"));
     const bool dark=app.palette().color(QPalette::Window).lightnessF()<0.5
 #ifdef DESK_TEST
         || qEnvironmentVariableIsSet("DESK_DARK")
@@ -444,7 +454,7 @@ int main(int argc,char** argv){
     QString css=R"CSS(
     QFrame#panel {background:%1;border:1px solid %2;border-radius:14px;}
     QTabWidget::pane {border:0;}
-    QTabBar::tab {color:%4;background:transparent;padding:10px 24px;border:0;border-bottom:3px solid transparent;}
+    QTabBar::tab {color:%4;background:transparent;padding:10px 14px;border:0;border-bottom:3px solid transparent;}
     QTabBar::tab:selected {color:%5;border-bottom-color:%5;font-weight:600;}
     QTabBar::tab:hover {background:%6;}
     QPushButton,QComboBox {background:%1;border:1px solid %2;border-radius:7px;padding:7px 12px;color:%3;}
@@ -460,13 +470,13 @@ int main(int argc,char** argv){
     QSlider::handle:horizontal{background:%5;border:1px solid %1;border-radius:8px;width:15px;margin:-6px 0;}
     QSlider::handle:horizontal:disabled,QSlider::sub-page:horizontal:disabled{background:%2;}
     )CSS";
-    app.setStyleSheet(css.arg(col(boxColor),col(lineColor),col(textColor),col(muted),col(teal),col(subtle),dark?"#11282b":"#ffffff",col(blue),home()+"chevron.svg"));
-    QWidget window; window.setWindowTitle("AORUS Desk 2.7");
+    app.setStyleSheet(css.arg(col(boxColor),col(lineColor),col(textColor),col(muted),col(teal),col(subtle),dark?"#11282b":"#ffffff",col(blue),assets()+"chevron.svg"));
+    QWidget window; window.setWindowTitle("AORUS Desk 4.5.1");
     auto main=new QVBoxLayout(&window);main->setContentsMargins(25,21,25,18);main->setSpacing(13);
     auto top=new QHBoxLayout;main->addLayout(top);
     auto icon=new QLabel;icon->setPixmap(app.windowIcon().pixmap(38,38));top->addWidget(icon);
     top->addSpacing(5);top->addWidget(label("AORUS Desk",19,textColor,true));
-    top->addWidget(label("2.7",11,teal,true));top->addStretch();
+    top->addWidget(label("4.5.1",11,teal,true));top->addStretch();
 #ifdef DESK_TEST
     QTemporaryDir preferences;
     if(!preferences.isValid())return 1;
@@ -478,6 +488,7 @@ int main(int argc,char** argv){
     const auto intervalFile=QStringLiteral("/var/lib/aorus-desk/hdd-interval");
 #endif
     Sampling sampling(top,settingsFile,intervalFile);
+    auto components=button("Components");top->addWidget(components);
     const auto board=deskplatform::board();
     auto model=button(board.family()?QString::fromStdString(board.product):"Compatibility");
     model->setToolTip("Check hardware compatibility and optional components");
@@ -505,26 +516,56 @@ int main(int argc,char** argv){
     auto coolingPage=new cooling::Page(true,sampling.refreshMs());
     sampling.connectTo(coolingPage);
     auto overview=new cooling::Overview;
+    auto zram=new cooling::ZramPage;
+    coolingPage->setSwapView(zram);
     coolingPage->setInspector([tab,overview](const cooling::Reading& s){
         overview->inspect(s);tab->setCurrentWidget(overview);
     });
+    QObject::connect(components,&QPushButton::clicked,&window,[&window,coolingPage]{
+        DeskComponents dialog(&window,true,[coolingPage](double stamp){
+            auto samples=coolingPage->recentSamples();
+            for(auto i=samples.crbegin();i!=samples.crend();++i)
+                if(i->value("psys_stamp").toDouble(-1)==stamp)return i->value("psys_status").toString();
+            return QString();
+        });
+        dialog.exec();
+    });
     auto curvePage=new curves::Page([coolingPage]{return coolingPage->recentSamples();});
     auto powerPage=new powerplan::Page;
+    auto resources=new insights::Resources(settingsFile);
+    resources->guardedCpu=[](int i){return powerplan::supportedBins&&powerplan::protectedCpu(i);};
+    resources->rate=[&sampling](QString key){return sampling.seconds(key);};
+    zram->groupSeconds=[&sampling]{return sampling.seconds("groups");};
     if(reviewComfort)powerPage->reviewComfort();
-    coolingPage->setObserver([curvePage,powerPage,overview](const QJsonObject& s,bool stale){
+    coolingPage->setObserver([curvePage,powerPage,overview,resources,&sampling,&window,coolingPage](const QJsonObject& s,bool stale){
         overview->observe(s,stale);
-        powerPage->observe(s,stale);
+        auto energySample=s;
+        if(!stale&&s["gpu_runtime_after"]=="active"){
+            auto watts=resources->sampledWatts(s["boot_s"].toDouble());
+            if(watts.isDouble())energySample["sampled_rtx_w"]=watts;
+        }
+        powerPage->observe(energySample,stale);
+#ifndef DESK_TEST
+        sampling.context(!window.isVisible()||window.isMinimized(),!stale&&s["ac_online"].toInt(-1)==0,
+                         coolingPage->capturing()||powerPage->timingTrial());
+#endif
+        resources->observe(s,stale,powerPage->measuredProfile(s));
         return curvePage->observe(s,stale);
     });
     window.installEventFilter(curvePage);
-    tab->addTab(overview,"Overview");tab->addTab(storage,"SSD health");tab->addTab(lighting,"Lighting");
+    tab->addTab(overview,"Overview");tab->addTab(zram,"ZRAM");tab->addTab(resources,"Resources");tab->addTab(storage,"SSD health");tab->addTab(lighting,"Lighting");
     tab->addTab(coolingPage,"Cooling");tab->addTab(powerPage,"Power");tab->addTab(curvePage,"Fan curve");main->addWidget(tab,1);
     window.resize(975,736);
     QMenu menu;
     QSystemTrayIcon tray(app.windowIcon());
     auto present=[&](QByteArray page){
-        if(page=="lighting")tab->setCurrentWidget(lighting);
+        if(page=="resources"||page=="gpu"||page=="processes"){
+            resources->select(page=="resources"?QString("timeline"):QString::fromLatin1(page));
+            tab->setCurrentWidget(resources);
+        }
+        else if(page=="lighting")tab->setCurrentWidget(lighting);
         else if(page=="overview")tab->setCurrentWidget(overview);
+        else if(page=="zram")tab->setCurrentWidget(zram);
         else if(page=="power")tab->setCurrentWidget(powerPage);
         else if(page=="curve"||page=="profiles"||page=="review")tab->setCurrentWidget(curvePage);
         else if(page=="health")tab->setCurrentWidget(storage);
@@ -541,7 +582,7 @@ int main(int argc,char** argv){
             auto receive=[&,client]{
                 if(!client->canReadLine())return;
                 auto page=client->readLine().trimmed();
-                if(page=="overview"||page=="health"||page=="cooling"||page=="curve"||page=="lighting"||page=="tray"||
+                if(page=="resources"||page=="gpu"||page=="processes"||page=="overview"||page=="zram"||page=="health"||page=="cooling"||page=="curve"||page=="lighting"||page=="tray"||
                    page=="profiles"||page=="power"||page=="review")present(page);
                 client->deleteLater();
             };
@@ -552,8 +593,15 @@ int main(int argc,char** argv){
     if(QSystemTrayIcon::isSystemTrayAvailable()){
         auto hide=button("Hide to tray");top->addSpacing(9);top->addWidget(hide);
         QObject::connect(hide,&QPushButton::clicked,&window,&QWidget::hide);
-        auto status=menu.addAction("AORUS Desk 2.7");status->setEnabled(false);menu.addSeparator();
+        auto status=menu.addAction("AORUS Desk 4.5.1");status->setEnabled(false);
+        auto thermalStatus=menu.addAction(QString());thermalStatus->setEnabled(false);thermalStatus->setVisible(false);
+        auto referenceStatus=menu.addAction(QString(),&window,[&]{present("review");});
+        referenceStatus->setVisible(false);menu.addSeparator();
         menu.addAction("Overview",&window,[&]{present("overview");});
+        menu.addAction("Resources",&window,[&]{present("resources");});
+        menu.addAction("GPU and VRAM",&window,[&]{present("gpu");});
+        menu.addAction("Processes",&window,[&]{present("processes");});
+        menu.addAction("ZRAM",&window,[&]{present("zram");});
         menu.addAction("Cooling",&window,[&]{present("cooling");});
         powerPage->addMenu(menu,[&]{present("power");});
         menu.addAction("Offline fan curve",&window,[&]{present("curve");});
@@ -569,9 +617,12 @@ int main(int argc,char** argv){
         QObject::connect(&tray,&QSystemTrayIcon::activated,&window,[&](QSystemTrayIcon::ActivationReason why){
             if(why==QSystemTrayIcon::Trigger || why==QSystemTrayIcon::DoubleClick)present("cooling");
         });
-        coolingPage->setTray([&](QString text,bool alert){
-            tray.setToolTip("AORUS Desk\n"+text);
-            status->setText((alert?"⚠  ":"")+text.section('\n',0,0));
+        coolingPage->setTray([&,status,thermalStatus,referenceStatus](const deskTray::Display& info){
+            tray.setToolTip(info.tooltip());
+            status->setText(info.readings);
+            thermalStatus->setText(info.thermal);thermalStatus->setVisible(!info.thermal.isEmpty());
+            referenceStatus->setText(info.reference+"   ·   Review…");
+            referenceStatus->setVisible(!info.reference.isEmpty());
         });
     }
 #endif
@@ -598,6 +649,11 @@ int main(int argc,char** argv){
             tab->setCurrentWidget(overview);
             QCoreApplication::processEvents();window.grab().save("overview.png");
             cooling::OverviewTests::run(*overview);
+            tab->setCurrentWidget(zram);
+            cooling::ZramTests::run(window,*zram);
+            tab->setCurrentWidget(resources);
+            insights::ResourceTests::run(window,*resources,sampling);
+            tab->setCurrentWidget(overview);
             cooling::CoolingTests::rates(sampling,*coolingPage,settingsFile,intervalFile);
             tab->setCurrentWidget(powerPage);
             powerplan::PowerTests::run(window,*powerPage);

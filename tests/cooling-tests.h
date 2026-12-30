@@ -168,15 +168,19 @@ struct CoolingTests{
         expect(stats.events==3 && stats.ms==52,"package throttling delta");
         for(int i=0;i<metrics.size();i++){page.top->choice->setCurrentIndex(i);page.top->graph->grab();}
         page.markStale();expect(page.stamp->text().startsWith("Stale"),"stale badge");
-        sample["boot_s"]=t+=15;
+        sample["boot_s"]=t+=15;sample["swap_in_mib_s"]=1;sample["swap_out_mib_s"]=2;
         page.accept(sample);
         expect(page.history.last()["gap"].toBool() && page.history.last()["new_events"].isNull() &&
                page.history.last()["interval_s"].isNull() && page.history.last()["package_w"].isNull() &&
-               page.history.last()["disks"].toObject().isEmpty(),"resume gap");
+               page.history.last()["disks"].toObject().isEmpty() && page.history.last()["swap_in_mib_s"].isNull() &&
+               page.history.last()["swap_out_mib_s"].isNull(),"resume gap");
         QTemporaryDir tmp;
         expect(tmp.isValid(),"temporary capture");
         page.startRecording(tmp.filePath("record"));
-        sample["boot_s"]=t+=2;page.accept(sample);page.stopRecording();
+        sample["boot_s"]=t+=2;
+        auto ranked=sample;ranked["swap_groups"]=QJsonObject{{"source","local names"}};
+        page.accept(ranked);page.stopRecording();
+        expect(!page.history.last().contains("swap_groups"),"exclude app names from history");
         QFile recorded(tmp.filePath("record.jsonl"));
         expect(recorded.open(QIODevice::ReadOnly)&&recorded.readAll()==encode(sample),"continuous recording");
         page.exportRows(tmp.filePath("export.jsonl"),{sample,sample});

@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<policyconfig>
+  <action id="org.aorusdesk.monitor.manage">
+    <description>Manage optional AORUS Desk monitoring services</description>
+    <message>Administrator authentication is required to manage AORUS Desk readers</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/aorus-desk-management/manage</annotate>
+  </action>
+</policyconfig>

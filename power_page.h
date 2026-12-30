@@ -146,7 +146,27 @@ class Page final:public QWidget{
             QStringList cells={name,time,number("mean",1)+" / "+number("peak"),number("fan1")+" / "+number("fan2"),
                               number("ms_min",1),number("watts",1),
                               number("ram_mean_gib",1)+" / "+number("ram_peak_gib",1),number("ram_w",1),
-                              number("dimm_mean_c",1)+" / "+number("dimm_peak_c",1)};
+                              number("dimm_mean_c",1)+" / "+number("dimm_peak_c",1),number("cpu_wh",3),"—"};
+            auto domain=[&](QString key,QString coverage){
+                if(!data[key].isDouble()||data["seconds"].toDouble()<=0)return QString("—");
+                return number(key,3)+" / "+QString::number(100*data[coverage].toDouble()/data["seconds"].toDouble(),'f',1)+"%";
+            };
+            cells[9]=domain("cpu_wh","watts_s");
+            cells<<domain("ram_wh","ram_w_s")<<domain("battery_wh","battery_s")<<domain("gpu_wh","gpu_s")<<domain("platform_wh","platform_s")
+                 <<domain("cores_wh","cores_s")<<domain("igpu_wh","igpu_s");
+            // Normalize to the measured CPU seconds in this row. Only compare matching sources.
+            QString src=name.section("  /  ",0,0).section(" · ",-1);
+            double reference=-1;
+            if(!total && !name.startsWith("Work · ") && data["watts"].isDouble()){
+                if(view->currentIndex()==1&&!data["task"].toString().isEmpty()){
+                    for(QJsonValue other:records.history)if(other["profile"].toString()=="Work · "+src &&
+                       other["task"]==data["task"] && other["watts"].isDouble()){
+                        reference=other["watts"].toDouble();break;
+                    }
+                }
+                if(reference>=0 && data["watts_s"].toDouble()>0)
+                    cells[10]=QString::number((reference-data["watts"].toDouble())*data["watts_s"].toDouble()/3600,'f',3);
+            }
             const QString tip=name+"\n"+detail+"\n"+number("seconds",2)+" s sampled   ·   "+
                 number("thermal_s",1)+" s throttle coverage\nCPU power "+number("watts_s",1)+" s   ·   RAM usage "+
                 number("ram_s",1)+" s\nRAM power "+number("ram_w_s",1)+" s   ·   RAM temperature "+
@@ -259,15 +279,20 @@ class Page final:public QWidget{
         if(running())submit();
         else{
             confirmedExit=false;entry=live;
-            process.start("/usr/bin/pkexec",{"--disable-internal-agent",home()+"aorus-power","--session"});
+            process.start("/usr/bin/pkexec",{"--disable-internal-agent",assets()+"aorus-power","--session"});
         }
         refresh();
 #endif
     }
 public:
+    void showEvent(QShowEvent *event)override{QWidget::showEvent(event);draw();}
+    bool timingTrial()const{return !trialName.isEmpty();}
     // A one-time review for a new instance. Always use the normal confirmation
     // dialog and KDE authorization. Do not trigger if the user moved elsewhere.
     void reviewComfort(){reviewComfortWhenReady=true;presentPlan(1);}
+    QString measuredProfile(const Reading& s)const{
+        return !lastKey.isEmpty()?currentName:s["power_profile"].toString("Unknown");
+    }
     void observe(const Reading& s,bool missing){
         const double t=s["boot_s"].toDouble();
         stale=missing;
@@ -322,7 +347,8 @@ public:
         lastTime=t;lastKey=key;
         if(first||oldSource!=ac)note(issue().isEmpty()?
             "Review the limits before applying a temporary override.":issue(),!issue().isEmpty());
-        refresh();draw();
+        refresh();
+        if(isVisible()&&!window()->isMinimized())draw();
         if(reviewComfortWhenReady){
             reviewComfortWhenReady=false;
             QTimer::singleShot(0,this,[this]{
@@ -372,8 +398,16 @@ public:
         head->addWidget(label("Compare workloads",12,textColor,true));head->addStretch();
         view=new QComboBox;view->addItems({"This session","Saved trials"});view->setAccessibleName("Measurement period");
         head->addWidget(view);trial=button("Start trial…");head->addWidget(trial);
-        table=new QTableWidget(0,9);table->verticalHeader()->hide();
-        table->setHorizontalHeaderLabels({"Profile / task","Duration","CPU °C","Fan 1 / 2 RPM","Limit ms/min","CPU W","RAM GiB","RAM W","RAM °C"});
+        table=new QTableWidget(0,17);table->verticalHeader()->hide();
+        table->setHorizontalHeaderLabels({"Profile / task","Duration","CPU °C","Fan 1 / 2 RPM","Limit ms/min","CPU W","RAM GiB","RAM W","RAM °C","CPU Wh / %","Δ CPU Wh","RAM Wh / %","Battery Wh / %","RTX Wh / %","PSys Wh / %","Cores Wh / %","iGPU Wh / %"});
+        table->horizontalHeaderItem(9)->setToolTip("Package energy from measured CPU intervals only");
+        table->horizontalHeaderItem(10)->setToolTip("Estimated CPU Wh saved vs the latest Work trial on the same power source with the same task name, at equal measured time. Negative means higher use.");
+        table->horizontalHeaderItem(11)->setToolTip("DRAM energy and sampled time coverage");
+        table->horizontalHeaderItem(12)->setToolTip("Unplugged discharge only. Includes other domains.");
+        table->horizontalHeaderItem(13)->setToolTip("Estimate over fresh active RTX samples only. This table never wakes the GPU.");
+        table->horizontalHeaderItem(14)->setToolTip("Intel platform estimate only during intervals passing the plausibility checks.");
+        table->horizontalHeaderItem(15)->setToolTip("CPU cores inside package. Overlaps CPU Wh.");
+        table->horizontalHeaderItem(16)->setToolTip("Intel graphics domain inside package. Overlaps CPU Wh.");
         table->horizontalHeaderItem(2)->setToolTip("CPU package temperature, average / peak");
         table->horizontalHeaderItem(6)->setToolTip("System RAM used, time-weighted average / sampled peak (GiB)");
         table->horizontalHeaderItem(7)->setToolTip("Average measured DRAM draw when supported");
@@ -388,7 +422,7 @@ public:
         header->setMinimumSectionSize(table->fontMetrics().horizontalAdvance("120h 00m 00s")+15);
         table->setStyleSheet("QHeaderView::section{background:"+col(subtle)+";color:"+col(textColor)+";padding:6px 2px;border:0;}");
         table->setMinimumHeight(104);v->addWidget(table,1);
-        auto foot=label("Temperature and RAM show average / peak. Limit is CPU throttle time. Hover a row for sample coverage.",9,muted);
+        auto foot=label("Wh / % shows energy and time coverage. Domains can overlap. Δ compares matching saved trials against Work.",9,muted);
         foot->setWordWrap(true);v->addWidget(foot);
         if(!records.historyIssue.isEmpty())foot->setText(records.historyIssue);
         connect(view,&QComboBox::currentIndexChanged,this,[this]{draw();});

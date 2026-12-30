@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = aorus-desk-monitoring
+Target = aorus-desk-storage
+
+[Action]
+Description = Updating registered AORUS Desk readers...
+When = PostTransaction
+Exec = /usr/lib/aorus-desk-management/upgrade

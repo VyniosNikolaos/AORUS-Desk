@@ -59,6 +59,7 @@ struct PowerTests {
         expect(timeText(90061)=="25h 01m 01s" && timeText(75)=="1m 15s" &&
                timeText(0.25)!="0 s" && timeText(3600)=="1h 00m 00s","elapsed time formatting");
         Page statsPage;
+        statsPage.show(); // Hidden pages collect intervals but defer table painting.
         auto base=cooling::bootSeconds();
         auto send=[&](Plan plan,int ac,double t,double c,double ram,bool gap=false){
             Reading s=sample;

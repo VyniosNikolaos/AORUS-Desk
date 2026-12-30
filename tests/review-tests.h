@@ -67,6 +67,28 @@ static void reviewChecks(QWidget& window,Page& page,Document example){
             expect(!w.reason.isEmpty(),qPrintable("missing "+key));
             w.inspect(sample,false);expect(!w.reason.isEmpty(),"drift remains latched");
         }
+        auto reference=baseline;auto body=p;
+        body["evidence"]=QJsonObject{{"boot_fingerprint","fixture-boot"},{"suspends",0}};
+        reference.baseline=seal(body);
+        auto current=sample;current["boot_fingerprint"]="fixture-boot";current["suspends_since_boot"]=0;
+        auto older=current;older["kernel"]="changed-kernel";
+        w.reset(reference,true);w.inspect(older,false);
+        const auto notice=w.trayReference(older);
+        expect(!notice.attention&&notice.text.contains("kernel")&&!w.reason.isEmpty(),"old kernel is advisory, review remains required");
+        auto fresh=deskTray::format(older,false,"53 °C","No new throttling","Idle",notice);
+        expect(!fresh.tooltip().contains("⚠")&&fresh.reference.contains("ⓘ"),"normal live temperature separated from reference");
+        older["throttle_ms"]=2;
+        auto limited=deskTray::format(older,false,"53 °C","2 ms","Idle",notice);
+        expect(limited.thermal.contains("⚠")&&!limited.readings.contains("⚠"),"thermal event clearly labelled");
+        expect(deskTray::format(older,true,"53 °C","2 ms","Idle",notice).readings.contains("stale"),"stale temperature suppressed");
+        older.remove("thermal");expect(w.trayReference(older).attention,"missing RPM takes priority");
+        older=current;older["boot_fingerprint"]="other-boot";
+        w.reset(reference,true);w.inspect(older,false);
+        expect(!w.trayReference(older).attention&&w.trayReference(older).text.contains("boot"),"previous boot");
+        older["driver_version"]="other";expect(w.trayReference(older).attention,"driver mismatch takes priority");
+        older=current;older["suspends_since_boot"]=current.value("suspends_since_boot").toInt()+1;
+        w.reset(reference,true);w.inspect(older,false);
+        expect(!w.trayReference(older).attention&&w.trayReference(older).text.contains("resume"),"old suspend count");
         w.reset(baseline);w.inspect(sample,true);expect(!w.reason.isEmpty(),"stale");
         sample["gap"]=true;w.reset(baseline);w.inspect(sample,false);expect(!w.reason.isEmpty(),"gap");
     }

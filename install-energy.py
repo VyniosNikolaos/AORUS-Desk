@@ -16,13 +16,24 @@ RAPL = Path("/sys/class/powercap")
 def service_bytes(template, root=RAPL):
     if (root / "intel-rapl:0/name").read_text().strip() != "package-0":
         raise RuntimeError("Intel package counter unavailable")
-    for zone in sorted(root.glob("intel-rapl:0:*")):
-        index = zone.name.split(":")[-1]
-        if index.isdecimal() and (zone / "name").read_text().strip() == "dram":
-            option = (rf"OpenFile=/sys/class/powercap/intel-rapl\x3a0\x3a{index}/energy_uj:"
-                      f"dram-{index}:read-only,graceful\n")
-            return template.replace(b"[Service]\n", b"[Service]\n" + option.encode())
-    return template
+    options=[]
+    for zone in sorted(root.glob("intel-rapl:*")):
+        fields=zone.name.split(":")[1:]
+        if not all(i.isdecimal() for i in fields):
+            continue
+        try:
+            label=(zone/"name").read_text().strip()
+        except OSError:
+            continue
+        if len(fields)==2 and fields[0]=="0" and label in ("dram","core","uncore"):
+            name=label+"-"+fields[1]
+        elif len(fields)==1 and label=="psys":
+            name="psys-"+fields[0]
+        else:
+            continue
+        path=zone.name.replace(":",r"\x3a")
+        options.append(f"OpenFile=/sys/class/powercap/{path}/energy_uj:{name}:read-only,graceful\n")
+    return template.replace(b"[Service]\n",b"[Service]\n"+"".join(options).encode())
 
 
 def install(path, data, mode=0o644):

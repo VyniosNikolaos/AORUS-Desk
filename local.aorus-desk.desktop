@@ -9,8 +9,24 @@ Icon=aorus-desk
 Terminal=false
 StartupWMClass=aorus-desk
 Categories=System;Monitor;
-Keywords=Gigabyte;Control Center;Control Centre;AORUS;SSD;NVMe;Wear;Life;SMART;Health;Keyboard;RGB;LED;Lighting;Lightbar;Cooling;Thermals;Temperatures;Fans;Power;Boost;Throttling;
-Actions=Power;Cooling;Curve;Profiles;Review;Tray;Lighting;Health;
+Keywords=VRAM;GPU;Resources;Processes;ZRAM;Swap;Memory;Gigabyte;Control Center;Control Centre;AORUS;SSD;NVMe;Wear;Life;SMART;Health;Keyboard;RGB;LED;Lighting;Lightbar;Cooling;Thermals;Temperatures;Fans;Power;Boost;Throttling;
+Actions=Resources;Gpu;Processes;Zram;Power;Cooling;Curve;Profiles;Review;Tray;Lighting;Health;
+
+[Desktop Action Resources]
+Name=System resources
+Exec=aorus-desk --resources
+
+[Desktop Action Gpu]
+Name=GPU and VRAM
+Exec=aorus-desk --gpu
+
+[Desktop Action Processes]
+Name=Processes
+Exec=aorus-desk --processes
+
+[Desktop Action Zram]
+Name=ZRAM and swap
+Exec=aorus-desk --zram
 
 [Desktop Action Power]
 Name=CPU power profiles
